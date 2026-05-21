@@ -1,0 +1,21 @@
+{
+  "data_path": "data/lorentz_data.csv",
+  "column": "x1",
+  "test_frac": 0.2,
+  
+  "input_dim": 1,
+  "depth": 4,
+  "width": 200,
+  "leak_base": 1.0,
+  "leak_ratio": 0.5,
+  "spectral_radius": 0.9,
+  "sparsity": 0.1,
+  "input_scaling": 0.1,
+
+  "ridge_beta": 1e-6,
+  "washout": 50,
+  "seed": 42,
+
+  "forecast_path": "data/forecast.csv",
+  "plot_path": "plots/forecast.png"
+}
