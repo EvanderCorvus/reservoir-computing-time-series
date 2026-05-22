@@ -1,17 +1,17 @@
 {
-  "data_path": "data/lorentz_data.csv",
-  "columns": ["x1", "x2", "x3"],
+  "data_path": "data/toy_three_channel.csv",
+  "columns": ["ch1", "ch2", "ch3"],
   "test_frac": 0.2,
 
-  "depth": 4,
-  "width": 200,
-  "leak_base": 1.0,
-  "leak_ratio": 0.5,
-  "spectral_radius": 0.9,
+  "depth": 3,
+  "width": 300,
+  "leak_base": 0.3,
+  "leak_ratio": 0.7,
+  "spectral_radius": 0.95,
   "sparsity": 0.1,
-  "input_scaling": 0.1,
+  "input_scaling": 1.0,
 
-  "ridge_beta": 1e-6,
+  "ridge_beta": 1e-4,
   "washout": 50,
   "seed": 42,
 
