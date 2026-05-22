@@ -1,33 +1,53 @@
 """
-    load_series(path, column) -> Vector{Float64}
+    load_series(path, columns) -> Matrix{Float64}
 
-Load a single CSV column as a Float64 vector. Missing values are dropped.
+Load one or more CSV columns as a `(F × T)` Float64 matrix, where `F`
+is the number of features (columns requested) and `T` is the number of
+time steps. Rows containing missing values in any requested column are
+dropped so all features stay time-aligned.
+
+`columns` may be a single name (`String`/`Symbol`) or a vector of
+names. Even with a single column the result is a `1 × T` matrix — the
+rest of the pipeline always works in `(features × time)` shape.
 """
-function load_series(path::AbstractString, column)
+function load_series(path::AbstractString, columns)
     df = CSV.read(path, DataFrame)
-    sym = Symbol(column)
-    sym in propertynames(df) ||
-        throw(ArgumentError("Column $sym not found in $path. Available: $(propertynames(df))"))
-    return Float64.(collect(skipmissing(df[!, sym])))
+    cols = columns isa AbstractVector ? columns : [columns]
+    syms = Symbol.(cols)
+
+    available = propertynames(df)
+    missing_syms = setdiff(syms, available)
+    isempty(missing_syms) ||
+        throw(ArgumentError("Columns $missing_syms not found in $path. Available: $available"))
+
+    sub = df[:, syms]
+    keep = .!any(ismissing, Matrix(sub); dims = 2) |> vec
+    M = Matrix{Float64}(sub[keep, :])
+    return permutedims(M)
 end
 
 """
-    normalize(x) -> (z, μ, σ)
-    normalize(x, μ, σ) -> z
+    normalize(X) -> (Z, μ, σ)
+    normalize(X, μ, σ) -> Z
 
-Z-score a value series. The three-argument form applies externally
+Z-score a `(F × T)` matrix row-by-row (per feature). `μ` and `σ` are
+length-`F` vectors. The three-argument form applies externally
 supplied training statistics — use it on the test split to avoid
-leakage.
+leakage. Zero-variance rows are kept at zero and their `σ` is
+reported as `1.0` so downstream code never divides by zero.
 """
-function normalize(x::AbstractVector{<:Real})
-    length(x) >= 1 || throw(ArgumentError("Empty series"))
-    μ = mean(x)
-    σ = std(x)
-    σ == 0 && return zeros(length(x)), float(μ), 1.0
-    return (x .- μ) ./ σ, float(μ), float(σ)
+function normalize(X::AbstractMatrix{<:Real})
+    size(X, 2) >= 1 || throw(ArgumentError("Empty series"))
+    μ = vec(mean(X; dims = 2))
+    σ = vec(std(X; dims = 2))
+    σ_safe = map(s -> s == 0 ? 1.0 : float(s), σ)
+    Z = (X .- μ) ./ σ_safe
+    return Z, float.(μ), σ_safe
 end
 
-function normalize(x::AbstractVector{<:Real}, μ::Real, σ::Real)
-    σ == 0 && return zeros(length(x))
-    return (x .- μ) ./ σ
+function normalize(X::AbstractMatrix{<:Real}, μ::AbstractVector{<:Real}, σ::AbstractVector{<:Real})
+    size(X, 1) == length(μ) == length(σ) ||
+        throw(ArgumentError("Feature count mismatch: X has $(size(X,1)) rows, μ has $(length(μ)), σ has $(length(σ))"))
+    σ_safe = map(s -> s == 0 ? 1.0 : float(s), σ)
+    return (X .- μ) ./ σ_safe
 end

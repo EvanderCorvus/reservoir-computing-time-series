@@ -10,8 +10,9 @@ using Plots.PlotMeasures
     plot_forecast(config_path = "config.json")
 
 Read the same JSON config used by `train_from_config`, load the input
-series and the forecast CSV it produced, and write the 3-panel
-diagnostic figure to `config["plot_path"]`.
+series and the forecast CSV it produced, and write a diagnostic
+figure to `config["plot_path"]`. One row per column: history with
+overlay on the left, error on the right.
 
 Returns the `Plots.Plot` object so it can be displayed or further
 modified by a caller (e.g. `main.jl`).
@@ -19,41 +20,49 @@ modified by a caller (e.g. `main.jl`).
 function plot_forecast(config_path::AbstractString = "config.json")
     cfg = JSON.parsefile(config_path)
 
-    full = Float64.(collect(skipmissing(
-        CSV.read(cfg["data_path"], DataFrame)[!, Symbol(cfg["column"])])))
-    fc = CSV.read(cfg["forecast_path"], DataFrame)
+    raw_cols = cfg["columns"]
+    col_names = raw_cols isa AbstractVector ? String.(raw_cols) : [String(raw_cols)]
 
-    t_full   = 1:length(full)
+    src_df = CSV.read(cfg["data_path"], DataFrame)
+    fc = CSV.read(cfg["forecast_path"], DataFrame)
     t_test   = Int.(fc.t)
     boundary = first(t_test) - 1
-    actual   = Float64.(fc.actual_raw)
-    pred     = Float64.(fc.predicted_raw)
-    err      = actual .- pred
-    rmse     = sqrt(mean(abs2, err))
-    mae      = mean(abs, err)
 
     gr()
 
-    p1 = plot(t_full, full; label = "history", color = :gray, linewidth = 1.2,
-              title = "Series — train/test split at t=$boundary", legend = :topright)
-    plot!(p1, t_test, actual; label = "actual",    color = :black, linewidth = 1.6)
-    plot!(p1, t_test, pred;   label = "predicted", color = :red,   linewidth = 1.6, linestyle = :dash)
-    vline!(p1, [boundary]; label = "", color = :blue, linestyle = :dot)
+    panels = Vector{Any}()
+    rmse_per_col = Float64[]
+    for name in col_names
+        full = Float64.(collect(skipmissing(src_df[!, Symbol(name)])))
+        actual = Float64.(fc[!, Symbol("actual_raw_$name")])
+        pred   = Float64.(fc[!, Symbol("predicted_raw_$name")])
+        err    = actual .- pred
+        rmse   = sqrt(mean(abs2, err))
+        mae    = mean(abs, err)
+        push!(rmse_per_col, rmse)
 
-    p2 = plot(t_test, actual; label = "actual",    color = :black, linewidth = 2,
-              title = @sprintf("Test window (RMSE=%.4f, MAE=%.4f)", rmse, mae))
-    plot!(p2, t_test, pred;   label = "predicted", color = :red,   linewidth = 2, linestyle = :dash)
+        p_left = plot(1:length(full), full; label = "history", color = :gray, linewidth = 1.2,
+                      title = "$name — split at t=$boundary  (RMSE=$(round(rmse; digits=4)), MAE=$(round(mae; digits=4)))",
+                      legend = :topright)
+        plot!(p_left, t_test, actual; label = "actual",    color = :black, linewidth = 1.6)
+        plot!(p_left, t_test, pred;   label = "predicted", color = :red,   linewidth = 1.6, linestyle = :dash)
+        vline!(p_left, [boundary]; label = "", color = :blue, linestyle = :dot)
 
-    p3 = plot(t_test, err; label = "actual − predicted", color = :purple, linewidth = 1.4,
-              title = "Error", xlabel = "t")
-    hline!(p3, [0.0]; label = "", color = :black, linewidth = 0.8)
+        p_right = plot(t_test, err; label = "actual − predicted", color = :purple, linewidth = 1.4,
+                       title = "Error — $name", xlabel = "t")
+        hline!(p_right, [0.0]; label = "", color = :black, linewidth = 0.8)
 
-    fig = plot(p1, p2, p3; layout = (3, 1), size = (1400, 900),
+        push!(panels, p_left)
+        push!(panels, p_right)
+    end
+
+    nrows = length(col_names)
+    fig = plot(panels...; layout = (nrows, 2), size = (1400, 320 * nrows),
                left_margin = 12mm, right_margin = 6mm, bottom_margin = 6mm,
-               plot_title = "DeepESN — $(cfg["column"])")
+               plot_title = "DeepESN — $(join(col_names, ", "))")
 
     mkpath(dirname(cfg["plot_path"]))
     savefig(fig, cfg["plot_path"])
-    println("Wrote $(cfg["plot_path"])  (RMSE=$(round(rmse; digits=4)))")
+    println("Wrote $(cfg["plot_path"])  (RMSE per column: $(round.(rmse_per_col; digits=4)))")
     return fig
 end

@@ -1,9 +1,8 @@
 {
   "data_path": "data/lorentz_data.csv",
-  "column": "x1",
+  "columns": ["x1", "x2", "x3"],
   "test_frac": 0.2,
-  
-  "input_dim": 1,
+
   "depth": 4,
   "width": 200,
   "leak_base": 1.0,

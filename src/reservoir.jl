@@ -54,28 +54,30 @@ are `(N × T)` matrices aligned column-by-column.
 """
 function fit_readout(
     model, ps, st,
-    input::AbstractMatrix{<:Vector{<:Real}},
-    target::AbstractMatrix{<:Vector{<:Real}};
-    ridge_beta::Real, 
+    input::AbstractMatrix{<:Real},
+    target::AbstractMatrix{<:Real};
+    ridge_beta::Real,
     washout::Integer
 )
     return train!(
-        model, input, target, ps, st, StandardRidge(Float32(ridge_beta)); 
+        model, input, target, ps, st, StandardRidge(Float32(ridge_beta));
         washout = Int(washout)
     )
 end
 
 """
-    forecast_steps(model, ps, st, steps) -> Vector{Float64}
+    forecast_steps(model, ps, st, initialdata, steps) -> Matrix{Float64}
 
-Autoregressive rollout for `steps` time steps, starting from a scalar
-seed value (the last training sample, typically).
+Autoregressive rollout for `steps` time steps, starting from
+`initialdata` — the last training sample, shaped as a length-`F`
+vector (or `(F × 1)` matrix). Returns an `(F × steps)` matrix even
+when `F == 1`.
 """
-
-function forecast_steps(model, ps, st, steps::Integer, initialdata)
+function forecast_steps(model, ps, st, initialdata, steps::Integer)
     out, _ = predict(
         model, Int(steps), ps, st;
         initialdata = initialdata
     )
-    return Float64.(vec(out))
+    M = Float64.(out)
+    return M isa AbstractMatrix ? M : reshape(M, 1, :)
 end
