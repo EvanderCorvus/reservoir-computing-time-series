@@ -61,18 +61,10 @@ end
 """
     plot_forecast(config_path = "config.json")
 
-Read the same JSON config used by `train_from_config`, load the input
-series and the forecast CSV it produced, and write a diagnostic
-figure to `config["plot_path"]`. One row per column: history with
-overlay on the left, error on the right.
-
-The overlay panel uses a symlog y-axis: linear inside the input
-series' `[min, max]` range, logarithmic outside — so wildly
-out-of-range predictions remain visible without crushing the
-in-distribution region.
-
-Returns the `Plots.Plot` object so it can be displayed or further
-modified by a caller (e.g. `main.jl`).
+Render the forecast saved by `train_from_config`. Detects the mode
+from the CSV schema: if an `anchor` column is present, plots a
+rolling-forecast spaghetti view; otherwise the single closed-loop
+overlay.
 """
 function plot_forecast(config_path::AbstractString = "config.json")
     cfg = JSON.parsefile(config_path)
@@ -81,14 +73,26 @@ function plot_forecast(config_path::AbstractString = "config.json")
     col_names = raw_cols isa AbstractVector ? String.(raw_cols) : [String(raw_cols)]
 
     src_df = CSV.read(cfg["data_path"], DataFrame)
-    fc = CSV.read(cfg["forecast_path"], DataFrame)
+    fc     = CSV.read(cfg["forecast_path"], DataFrame)
+    gr()
+
+    fig = if "anchor" in names(fc)
+        plot_rolling(cfg, col_names, src_df, fc)
+    else
+        plot_closed_loop(cfg, col_names, src_df, fc)
+    end
+
+    mkpath(dirname(cfg["plot_path"]))
+    savefig(fig, cfg["plot_path"])
+    println("Wrote $(cfg["plot_path"])")
+    return fig
+end
+
+function plot_closed_loop(cfg, col_names, src_df, fc)
     t_test   = Int.(fc.t)
     boundary = first(t_test) - 1
 
-    gr()
-
     panels = Vector{Any}()
-    rmse_per_col = Float64[]
     for name in col_names
         full = Float64.(collect(skipmissing(src_df[!, Symbol(name)])))
         actual = Float64.(fc[!, Symbol("actual_raw_$name")])
@@ -96,11 +100,9 @@ function plot_forecast(config_path::AbstractString = "config.json")
         err    = actual .- pred
         rmse   = sqrt(mean(abs2, err))
         mae    = mean(abs, err)
-        push!(rmse_per_col, rmse)
 
         lo, hi = extrema(full)
-        all_values = vcat(full, actual, pred)
-        raw_min, raw_max = extrema(all_values)
+        raw_min, raw_max = extrema(vcat(full, actual, pred))
         ticks_pos, ticks_lab = symlog_ticks(lo, hi, raw_min, raw_max)
 
         full_t   = symlog_transform.(full,   lo, hi)
@@ -127,12 +129,56 @@ function plot_forecast(config_path::AbstractString = "config.json")
     end
 
     nrows = length(col_names)
-    fig = plot(panels...; layout = (nrows, 2), size = (1400, 320 * nrows),
-               left_margin = 12mm, right_margin = 6mm, bottom_margin = 6mm,
-               plot_title = "DeepESN — $(join(col_names, ", "))")
+    return plot(panels...; layout = (nrows, 2), size = (1400, 320 * nrows),
+                left_margin = 12mm, right_margin = 6mm, bottom_margin = 6mm,
+                plot_title = "DeepESN — closed-loop — $(join(col_names, ", "))")
+end
 
-    mkpath(dirname(cfg["plot_path"]))
-    savefig(fig, cfg["plot_path"])
-    println("Wrote $(cfg["plot_path"])  (RMSE per column: $(round.(rmse_per_col; digits=4)))")
-    return fig
+function plot_rolling(cfg, col_names, src_df, fc)
+    anchors = sort(unique(Int.(fc.anchor)))
+    horizon = maximum(Int.(fc.step))
+    boundary = minimum(Int.(fc.t)) - minimum(Int.(fc.step))
+
+    panels = Vector{Any}()
+    for name in col_names
+        full     = Float64.(collect(skipmissing(src_df[!, Symbol(name)])))
+        actual_v = Float64.(fc[!, Symbol("actual_raw_$name")])
+        pred_v   = Float64.(fc[!, Symbol("predicted_raw_$name")])
+        rmse = sqrt(mean(abs2, pred_v .- actual_v))
+        mae  = mean(abs, pred_v .- actual_v)
+
+        p_left = plot(1:length(full), full; label = "history", color = :gray, linewidth = 1.0,
+                      title = "$name — rolling H=$horizon  (RMSE=$(round(rmse; digits=4)), MAE=$(round(mae; digits=4)))",
+                      legend = :topright, xlabel = "t", ylabel = name)
+        vline!(p_left, [boundary]; label = "", color = :blue, linestyle = :dot)
+
+        added_label = false
+        for a in anchors
+            mask = fc.anchor .== a
+            ts   = Int.(fc.t[mask])
+            ps   = Float64.(fc[mask, Symbol("predicted_raw_$name")])
+            lbl  = added_label ? "" : "rolling forecast"
+            added_label = true
+            plot!(p_left, ts, ps; label = lbl, color = :red, linewidth = 1.0, alpha = 0.35)
+        end
+
+        # RMSE vs horizon curve (right panel)
+        rmse_by_h = Float64[]
+        for h in 1:horizon
+            sub = fc[Int.(fc.step) .== h, :]
+            diffs = Float64.(sub[!, Symbol("predicted_raw_$name")]) .-
+                    Float64.(sub[!, Symbol("actual_raw_$name")])
+            push!(rmse_by_h, isempty(diffs) ? NaN : sqrt(mean(abs2, diffs)))
+        end
+        p_right = plot(1:horizon, rmse_by_h; label = "RMSE(h)", color = :purple, linewidth = 1.6,
+                       title = "Error vs forecast horizon — $name", xlabel = "step ahead", ylabel = "RMSE")
+
+        push!(panels, p_left)
+        push!(panels, p_right)
+    end
+
+    nrows = length(col_names)
+    return plot(panels...; layout = (nrows, 2), size = (1400, 320 * nrows),
+                left_margin = 12mm, right_margin = 6mm, bottom_margin = 6mm,
+                plot_title = "DeepESN — rolling forecast — $(join(col_names, ", "))")
 end

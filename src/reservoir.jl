@@ -81,3 +81,64 @@ function forecast_steps(model, ps, st, initialdata, steps::Integer)
     M = Float64.(out)
     return M isa AbstractMatrix ? M : reshape(M, 1, :)
 end
+
+"""
+    rolling_forecast(model, ps, st, future_data, horizon, stride)
+        -> Vector{NamedTuple}
+
+Rolling-anchor forecast over `future_data` (`F × T`, typically the
+test split, with the model state already conditioned on the training
+prefix). At each anchor `k = 1, 1+stride, 1+2·stride, …`:
+
+1. Branch off a closed-loop rollout of `horizon` steps starting from
+   input `future_data[:, k]`. The branch state is discarded — it does
+   not contaminate the teacher-forced thread.
+2. Advance the persistent state by `stride` teacher-forced steps
+   using the *true* values `future_data[:, k:k+stride-1]`.
+
+Each entry has fields:
+- `anchor::Int`        column index in `future_data` where the
+                       branch was taken (1-based).
+- `pred::Matrix{F×h}`  forecast for `future_data[:, anchor+1 ..
+                       anchor+h]`, possibly shorter than `horizon`
+                       at the tail.
+- `actual::Matrix`     ground truth aligned with `pred`.
+"""
+function rolling_forecast(
+    model, ps, st,
+    future_data::AbstractMatrix{<:Real},
+    horizon::Integer,
+    stride::Integer,
+)
+    horizon >= 1 || throw(ArgumentError("horizon must be ≥ 1"))
+    stride  >= 1 || throw(ArgumentError("stride must be ≥ 1"))
+    F, T = size(future_data)
+    state = st
+    results = NamedTuple[]
+
+    k = 1
+    while k <= T
+        initial = Float32.(future_data[:, k])
+        branch_pred, _ = predict(
+            model, Int(horizon), ps, state;
+            initialdata = initial,
+        )
+        branch_pred = branch_pred isa AbstractMatrix ? branch_pred : reshape(branch_pred, 1, :)
+
+        avail = min(Int(horizon), T - k)
+        if avail > 0
+            push!(results, (
+                anchor = k,
+                pred   = Float64.(branch_pred[:, 1:avail]),
+                actual = Float64.(future_data[:, k+1:k+avail]),
+            ))
+        end
+
+        end_idx = min(k + Int(stride) - 1, T)
+        block = reshape(Float32.(future_data[:, k:end_idx]), F, :)
+        _, state = predict(model, block, ps, state)
+
+        k += Int(stride)
+    end
+    return results
+end

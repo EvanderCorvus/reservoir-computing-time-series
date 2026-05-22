@@ -15,6 +15,10 @@
   "washout": 50,
   "seed": 42,
 
+  "mode": "rolling",
+  "horizon": 50,
+  "stride": 50,
+
   "forecast_path": "data/forecast.csv",
   "plot_path": "plots/forecast.png"
 }
