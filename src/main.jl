@@ -7,7 +7,7 @@ include("plot_forecast.jl")
 Run training and plotting from a single JSON config.
 """
 function main(config_path::AbstractString = "config.json")
-    train_from_config(config_path)
+    train_and_evaluate(config_path)
     plot_forecast(config_path)
 end
 

@@ -51,3 +51,10 @@ function normalize(X::AbstractMatrix{<:Real}, μ::AbstractVector{<:Real}, σ::Ab
     σ_safe = map(s -> s == 0 ? 1.0 : float(s), σ)
     return (X .- μ) ./ σ_safe
 end
+
+function evaluate_predictions(pred, truth)
+    mse = mean((pred .- truth) .^ 2)
+    rmse = sqrt(mse)
+    rmse_per_feature = vec(sqrt.(mean((pred .- truth) .^ 2; dims = 2)))
+    return rmse, mse, rmse_per_feature
+end

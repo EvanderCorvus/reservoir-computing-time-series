@@ -61,7 +61,7 @@ end
 """
     plot_forecast(config_path = "config.json")
 
-Render the forecast saved by `train_from_config`. Detects the mode
+Render the forecast saved by `train_and_evaluate`. Detects the mode
 from the CSV schema: if an `anchor` column is present, plots a
 rolling-forecast spaghetti view; otherwise the single closed-loop
 overlay.
@@ -111,7 +111,7 @@ function plot_closed_loop(cfg, col_names, src_df, fc)
 
         p_left = plot(1:length(full_t), full_t; label = "history", color = :gray, linewidth = 1.2,
                       title = "$name — split at t=$boundary  (RMSE=$(round(rmse; digits=4)), MAE=$(round(mae; digits=4)))",
-                      legend = :topright,
+                      #legend = :topright,
                       yticks = (ticks_pos, ticks_lab),
                       ylabel = "$name (symlog, linear in [$(round(lo;digits=3)), $(round(hi;digits=3))])")
         plot!(p_left, t_test, actual_t; label = "actual",    color = :black, linewidth = 1.6)

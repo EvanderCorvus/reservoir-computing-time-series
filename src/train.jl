@@ -1,5 +1,5 @@
 """
-    train_from_config(config_path = "config.json") -> NamedTuple
+    train_and_evaluate(config_path = "config.json") -> NamedTuple
 
 Run the full pipeline from a JSON config. Reads the CSV, splits
 train/test, fits a DeepESN directly in the raw signal scale (no
@@ -20,7 +20,7 @@ Two forecasting modes are supported via `config["mode"]` (default
 `config["columns"]` may be a single column name or a list; the
 reservoir input dimension is derived from it.
 """
-function train_from_config(config_path::AbstractString = "config.json")
+function train_and_evaluate(config_path::AbstractString = "config.json")
     cfg = JSON.parsefile(config_path)
 
     cols = cfg["columns"]
@@ -56,39 +56,31 @@ function train_from_config(config_path::AbstractString = "config.json")
         washout    = cfg["washout"]
     )
 
-    mode = get(cfg, "mode", "closed_loop")
-    if mode == "closed_loop"
-        df, rmse, mse, rmse_per_feat = run_closed_loop(model, ps, st, train_data, test_data, n_train, col_names)
-        extra = (;)
-    elseif mode == "rolling"
-        horizon = Int(cfg["horizon"])
-        stride  = Int(cfg["stride"])
-        df, rmse, mse, rmse_per_feat, by_horizon = run_rolling(
-            model, ps, st, train_data, test_data, n_train, col_names, horizon, stride
-        )
-        extra = (; horizon, stride, rmse_by_horizon = by_horizon)
-    else
-        error("Unknown mode $(mode); expected \"closed_loop\" or \"rolling\"")
-    end
+    df, rmse, mse, rmse_per_feat = run_rolling(
+        model, ps, st, train_data, 
+        test_data, n_train, col_names, cfg["horizon"]
+    )
 
     mkpath(dirname(cfg["forecast_path"]))
     CSV.write(cfg["forecast_path"], df)
 
-    @info "Trained" n_train n_test mode=mode columns=col_names rmse=rmse mse=mse rmse_per_feature=rmse_per_feat forecast=cfg["forecast_path"]
-    return merge((; n_train, n_test, mode, rmse, mse, rmse_per_feature = rmse_per_feat,
-                    forecast_path = cfg["forecast_path"]), extra)
+    @info "Trained" n_train n_test columns=col_names rmse=rmse mse=mse rmse_per_feature=rmse_per_feat forecast=cfg["forecast_path"]
+    return merge((; n_train, n_test, rmse, mse, rmse_per_feature = rmse_per_feat,
+                    forecast_path = cfg["forecast_path"]))
 end
 
-function run_closed_loop(model, ps, st, train_data, test_data, n_train, col_names)
+function run_closed_loop(
+    model, 
+    ps, st, 
+    train_data, 
+    test_data, 
+    n_train, 
+    col_names
+)
     initial = Float32.(train_data[:, end])
     pred = forecast_steps(model, ps, st, initial, size(test_data, 2))
 
-    L = min(size(pred, 2), size(test_data, 2))
-    err = pred[:, 1:L] .- test_data[:, 1:L]
-    mse_per_feat  = vec(mean(abs2, err; dims = 2))
-    rmse_per_feat = sqrt.(mse_per_feat)
-    rmse = sqrt(mean(abs2, err))
-    mse  = mean(abs2, err)
+    rmse, mse, rmse_per_feat = evaluate_predictions(pred, Float32.(test_data))
 
     df = DataFrame(t = collect(n_train+1:n_train+L))
     for (i, name) in enumerate(col_names)
@@ -98,63 +90,56 @@ function run_closed_loop(model, ps, st, train_data, test_data, n_train, col_name
     return df, rmse, mse, rmse_per_feat
 end
 
-function run_rolling(model, ps, st, train_data, test_data, n_train, col_names, horizon, stride)
-    # Pre-warm: after `fit_readout`, state has processed train_data[:, 1:end-1].
-    # train_data[:, end] sits between train and test in the original series; feed
-    # it once so rolling's first anchor at test_data[:, 1] is aligned with what
-    # the reservoir's memory expects (otherwise the first window's input is two
-    # steps ahead of state, and every later anchor inherits the offset).
+
+function run_rolling(
+    model, ps, st,
+    train_data, test_data,
+    n_train, col_names,
+    horizon::Integer,
+)
+    T = size(test_data, 2)
     F = size(test_data, 1)
-    warm_block = reshape(Float32.(train_data[:, end]), F, 1)
-    _, st_warm = predict(model, warm_block, ps, st)
+    h = Int(horizon)
+    n_steps = cld(T, h)
+    initial_data = Float32.(train_data[:, end])
 
-    windows = rolling_forecast(model, ps, st_warm, test_data, horizon, stride)
+    dfs           = Vector{DataFrame}(undef, n_steps)
+    total_sq      = 0.0
+    per_feat_sq   = zeros(Float64, F)
 
-    # Long-format frame: one row per (anchor, step) pair.
-    anchors  = Int[]
-    steps    = Int[]
-    t_cols   = Int[]
-    actuals  = [Float64[] for _ in 1:F]
-    preds    = [Float64[] for _ in 1:F]
+    for step in 1:n_steps
+        first_idx = (step - 1) * h + 1
+        last_idx  = min(step * h, T)
+        len       = last_idx - first_idx + 1
+        idx_range = first_idx:last_idx
 
-    sq_err_by_h = [Float64[] for _ in 1:horizon]
-    sq_err_total = 0.0
-    n_total = 0
+        truth = Float32.(test_data[:, idx_range])
+        pred  = forecast_steps(model, ps, st, initial_data, len)
+        sq    = (pred .- truth) .^ 2
 
-    for w in windows
-        h = size(w.pred, 2)
-        for j in 1:h
-            push!(anchors, w.anchor)
-            push!(steps, j)
-            push!(t_cols, n_train + w.anchor + j)
-            for i in 1:F
-                push!(actuals[i], w.actual[i, j])
-                push!(preds[i],   w.pred[i, j])
-            end
-            diff2 = sum(abs2, w.pred[:, j] .- w.actual[:, j])
-            push!(sq_err_by_h[j], diff2)
-            sq_err_total += diff2
-            n_total += F
+        total_sq    += sum(sq)
+        per_feat_sq .+= vec(sum(sq; dims = 2))
+
+        step_rmse, step_mse, step_rmse_pf = evaluate_predictions(pred, truth)
+
+        df = DataFrame(t = collect(n_train + first_idx:n_train + last_idx))
+        df[!, :step] = fill(step, len)
+        for (feat_idx, name) in enumerate(col_names)
+            df[!, Symbol("actual_raw_$name")]    = test_data[feat_idx, idx_range]
+            df[!, Symbol("predicted_raw_$name")] = pred[feat_idx, 1:len]
         end
+        dfs[step] = df
+
+        if step < n_steps
+            initial_data = Float32.(test_data[:, last_idx])
+        end
+        @info "Rolling forecast" step n_steps len rmse=step_rmse mse=step_mse rmse_per_feature=step_rmse_pf
     end
 
-    df = DataFrame(anchor = anchors, step = steps, t = t_cols)
-    for (i, name) in enumerate(col_names)
-        df[!, Symbol("actual_raw_$name")]    = actuals[i]
-        df[!, Symbol("predicted_raw_$name")] = preds[i]
-    end
-
-    mse  = n_total > 0 ? sq_err_total / n_total : NaN
-    rmse = sqrt(mse)
-
-    mse_per_feat = zeros(F)
-    for i in 1:F
-        e2 = (preds[i] .- actuals[i]) .^ 2
-        mse_per_feat[i] = isempty(e2) ? NaN : mean(e2)
-    end
-    rmse_per_feat = sqrt.(mse_per_feat)
-
-    rmse_by_horizon = [isempty(s) ? NaN : sqrt(mean(s) / F) for s in sq_err_by_h]
-
-    return df, rmse, mse, rmse_per_feat, rmse_by_horizon
+    df_all           = reduce(vcat, dfs)
+    mse              = total_sq / (F * T)
+    rmse             = sqrt(mse)
+    rmse_per_feat    = sqrt.(per_feat_sq ./ T)
+    return df_all, rmse, mse, rmse_per_feat
 end
+    

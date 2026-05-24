@@ -12,6 +12,6 @@ include("data.jl")
 include("reservoir.jl")
 include("train.jl")
 
-export train_from_config
+export train_and_evaluate
 
 end # module
