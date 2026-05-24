@@ -4,8 +4,9 @@ JULIA  ?= julia
 PYTHON ?= python3
 JL = $(JULIA) --project=.
 CONFIG ?= config.json
+N_ITER ?= 50
 
-.PHONY: install train plot run toy lorenz clean help
+.PHONY: install train plot run toy lorenz tune clean help
 
 help:
 	@echo "make install   Install Julia deps"
@@ -14,6 +15,7 @@ help:
 	@echo "make train     Train using $(CONFIG)"
 	@echo "make plot      Plot the forecast using $(CONFIG)"
 	@echo "make run       train + plot"
+	@echo "make tune      Bayesian HPO over $(CONFIG) (N_ITER=$(N_ITER))"
 	@echo "make clean     Remove generated forecast + plot"
 
 install:
@@ -25,8 +27,17 @@ toy:
 lorenz:
 	$(JL) scripts/gen_lorentz_data.jl
 
-run: 
+train:
+	$(JL) -e 'using FinanceMarketsPredictor; train_and_evaluate("$(CONFIG)")'
+
+plot:
+	$(JL) -e 'include("src/plot_forecast.jl"); plot_forecast("$(CONFIG)")'
+
+run:
 	$(JL) src/main.jl
+
+tune:
+	$(JL) src/tune.jl $(CONFIG) $(N_ITER)
 
 clean:
 	@$(JL) -e 'using JSON; c=JSON.parsefile("$(CONFIG)"); rm(c["forecast_path"]; force=true); rm(c["plot_path"]; force=true); println("cleaned")'
