@@ -115,12 +115,10 @@ function run_rolling(
 
         truth = Float32.(test_data[:, idx_range])
         pred  = forecast_steps(model, ps, st, initial_data, len)
+        
         sq    = (pred .- truth) .^ 2
-
         total_sq    += sum(sq)
         per_feat_sq .+= vec(sum(sq; dims = 2))
-
-        step_rmse, step_mse, step_rmse_pf = evaluate_predictions(pred, truth)
 
         df = DataFrame(t = collect(n_train + first_idx:n_train + last_idx))
         df[!, :step] = fill(step, len)
@@ -133,7 +131,6 @@ function run_rolling(
         if step < n_steps
             initial_data = Float32.(test_data[:, last_idx])
         end
-        @info "Rolling forecast" step n_steps len rmse=step_rmse mse=step_mse rmse_per_feature=step_rmse_pf
     end
 
     df_all           = reduce(vcat, dfs)
