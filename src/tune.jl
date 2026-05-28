@@ -54,7 +54,18 @@ function tune(
     tune_train = series[:, 1:n_tune_train]
     val_data   = series[:, n_tune_train+1:n_tune_train+n_val]
 
-    @info "HPO splits" n_total=n n_tune_train n_val n_test val_frac
+    # Bounded horizon search: lower bound > 1 prevents the optimizer from
+    # collapsing onto step-by-step teacher-forcing (trivializes the task);
+    # upper bound keeps several rolling blocks per val window (otherwise it
+    # degenerates into a single closed-loop rollout). Caveat: small horizons
+    # are intrinsically easier than large ones, so the optimizer will tend
+    # toward the lower end of this range — that bias is fundamental to
+    # tuning a task parameter.
+    horizon_choices = [5, 10, 20, 40]
+    maximum(horizon_choices) <= n_val ÷ 2 ||
+        error("max horizon $(maximum(horizon_choices)) exceeds n_val/2=$(n_val ÷ 2); expand val_frac or shrink horizon_choices")
+
+    @info "HPO splits" n_total=n n_tune_train n_val n_test val_frac horizon_choices
 
     function objective(overrides::NamedTuple)
         cfg = copy(base)
@@ -79,12 +90,14 @@ function tune(
             spectral_radius = LinRange(0.6, 1.4, 100),
             sparsity        = LinRange(0.02, 0.3, 100),
             input_scaling   = LinRange(0.1, 2.0, 100),
-            log_ridge_beta  = LinRange(-8.0, -2.0, 100)
+            log_ridge_beta  = LinRange(-8.0, -2.0, 100),
+            horizon         = horizon_choices
 
         objective((;
             depth, width, leak_base, leak_ratio,
             spectral_radius, sparsity, input_scaling,
             ridge_beta = 10.0 ^ log_ridge_beta,
+            horizon,
         ))
     end
 
@@ -93,7 +106,7 @@ function tune(
     @info "Best trial (val RMSE)" rmse=best_rmse params=best
 
     # macro-variable order: depth, width, leak_base, leak_ratio,
-    # spectral_radius, sparsity, input_scaling, log_ridge_beta
+    # spectral_radius, sparsity, input_scaling, log_ridge_beta, horizon
     best_cfg = copy(base)
     best_cfg["depth"]           = best[1]
     best_cfg["width"]           = best[2]
@@ -103,6 +116,7 @@ function tune(
     best_cfg["sparsity"]        = best[6]
     best_cfg["input_scaling"]   = best[7]
     best_cfg["ridge_beta"]      = 10.0 ^ best[8]
+    best_cfg["horizon"]         = best[9]
 
     open(output_path, "w") do io
         JSON.print(io, best_cfg, 2)
