@@ -12,4 +12,3 @@ data/toy_sinusoids.csv
 plots/
 *.jld2
 .claude/
-Project.toml
